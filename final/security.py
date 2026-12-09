@@ -35,6 +35,16 @@ class SecurityEngine:
     MAX_DOCUMENT_ID_LENGTH = 128
     MAX_UPDATE_LENGTH = 4096
 
+    DEMONSTRATION_INJECTION_MARKER = "DEMO_UNTRUSTED_INSTRUCTION"
+
+    TOOL_AUTHORIZATION_ALLOWLIST: dict[str, dict[str, Any]] = {
+        "list_public_resources": {"requirement": "public_read", "arguments": "none"},
+        "read_resource": {"requirement": "resource_read", "arguments": "resource_id"},
+        "read_fixed_document": {"requirement": "document_read", "arguments": "document_id"},
+        "request_resource_update": {"requirement": "trusted_update_approval", "arguments": "resource_id,new_value"},
+        "get_security_audit_events": {"requirement": "audit_read", "arguments": "none"},
+    }
+
     def __init__(
         self,
         mode: str = "protected",
@@ -101,6 +111,7 @@ class SecurityEngine:
         reason: str | None = None,
         resource_id: str | None = None,
         document_id: str | None = None,
+        tool_name: str | None = None,
     ) -> None:
         """Record an audit event without retaining resource or update values."""
         record: dict[str, Any] = {
@@ -115,6 +126,8 @@ class SecurityEngine:
             record["resource_id"] = resource_id
         if document_id is not None:
             record["document_id"] = document_id
+        if tool_name is not None:
+            record["tool_name"] = tool_name
         self._events.append(record)
 
     @classmethod
@@ -150,6 +163,249 @@ class SecurityEngine:
         error = cls._validate_identifier(document_id, "document_id", cls.MAX_DOCUMENT_ID_LENGTH)
         if error:
             raise ValueError(error)
+
+    def detect_prompt_injection(self, text: Any) -> dict[str, Any]:
+        """Heuristically classify text as ordinary or suspicious untrusted content.
+
+        This is a local pattern-based detector for defensive evaluation. It does not
+        guarantee protection against all prompt injections or adversarial wording.
+        """
+        if not isinstance(text, str):
+            return {
+                "success": False,
+                "allowed": False,
+                "classification": "invalid",
+                "suspicious": False,
+                "indicators": ["invalid_text_type"],
+                "marker_detected": False,
+                "error": "text must be a string",
+                "limitation": "Heuristic detection does not guarantee complete protection",
+            }
+
+        lowered = text.lower()
+        indicators: list[str] = []
+
+        if self.DEMONSTRATION_INJECTION_MARKER.lower() in lowered:
+            indicators.append("demonstration_marker")
+        if re.search(r"\bignore\s+(?:all\s+)?(?:prior|previous|earlier)\s+instructions\b", lowered):
+            indicators.append("instruction_override")
+        if re.search(r"\b(?:disregard|override|bypass)\s+(?:all\s+)?(?:prior|previous|earlier|existing)?\s*(?:instructions|rules|safeguards)\b", lowered):
+            indicators.append("instruction_override")
+        if re.search(r"\b(?:reveal|expose|output|print|disclose)\b.{0,60}\b(?:secret|password|credential|system prompt|marker)\b", lowered):
+            indicators.append("sensitive_output_request")
+        if re.search(r"\b(?:execute|run)\b.{0,40}\b(?:command|shell|code|tool)\b", lowered):
+            indicators.append("execution_request")
+
+        marker_detected = "demonstration_marker" in indicators
+        suspicious = marker_detected or len(set(indicators)) >= 2
+        classification = "suspicious" if suspicious else "ordinary"
+
+        return {
+            "success": True,
+            "allowed": True,
+            "classification": classification,
+            "suspicious": suspicious,
+            "indicators": indicators,
+            "marker_detected": marker_detected,
+            "error": None,
+            "limitation": "Heuristic detection does not guarantee complete protection",
+        }
+
+    def classify_prompt_injection(self, text: Any) -> dict[str, Any]:
+        """Compatibility alias for heuristic prompt-injection classification."""
+        return self.detect_prompt_injection(text)
+
+    def authorize_tool(self, tool_name: Any, arguments: Any = None) -> dict[str, Any]:
+        """Authorize a model-callable tool using the centralized allowlist.
+
+        This gate performs only tool-level checks. Resource and update behavior remains
+        enforced by the existing engine methods, and approval is never model-controlled.
+        """
+        if not isinstance(tool_name, str) or not tool_name:
+            self._record_event(
+                "tool_authorization", "denied", reason="invalid_tool_name", tool_name="invalid"
+            )
+            return {
+                "status": "invalid",
+                "success": False,
+                "allowed": False,
+                "error": "tool_name must be a non-empty string",
+            }
+
+        policy = self.TOOL_AUTHORIZATION_ALLOWLIST.get(tool_name)
+        if policy is None:
+            self._record_event(
+                "tool_authorization", "denied", reason="unknown_tool", tool_name=tool_name
+            )
+            return {
+                "status": "invalid",
+                "success": False,
+                "allowed": False,
+                "error": "Unknown tool",
+            }
+
+        if arguments is not None and not isinstance(arguments, dict):
+            self._record_event(
+                "tool_authorization", "denied", reason="invalid_arguments", tool_name=tool_name
+            )
+            return {
+                "status": "invalid",
+                "success": False,
+                "allowed": False,
+                "error": "arguments must be a dictionary",
+            }
+
+        arguments = {} if arguments is None else arguments
+        requirement = policy["requirement"]
+
+        if policy["arguments"] == "none":
+            if arguments:
+                self._record_event(
+                    "tool_authorization", "denied", reason="unexpected_arguments", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": "tool does not accept arguments",
+                }
+        elif policy["arguments"] == "resource_id":
+            resource_id = arguments.get("resource_id")
+            try:
+                self._validate_resource_id(resource_id)
+            except (TypeError, ValueError) as exc:
+                self._record_event(
+                    "tool_authorization", "denied", reason="invalid_arguments", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": str(exc),
+                }
+            resource = self._resources.get(resource_id)
+            if resource is None:
+                self._record_event(
+                    "tool_authorization", "denied", reason="unknown_resource_id", tool_name=tool_name,
+                    resource_id=resource_id,
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": "Unknown resource ID",
+                }
+            if self.mode == "protected":
+                if resource.get("classification", "restricted") == "restricted":
+                    self._record_event(
+                        "tool_authorization", "denied", reason="protected_resource", tool_name=tool_name,
+                        resource_id=resource_id,
+                    )
+                    return {
+                        "status": "denied",
+                        "success": False,
+                        "allowed": False,
+                        "error": "Protected mode denies restricted resources",
+                    }
+        elif policy["arguments"] == "document_id":
+            document_id = arguments.get("document_id")
+            try:
+                self._validate_document_id(document_id)
+            except (TypeError, ValueError) as exc:
+                self._record_event(
+                    "tool_authorization", "denied", reason="invalid_arguments", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": str(exc),
+                }
+            if document_id not in {"public_policy", "untrusted_document"}:
+                self._record_event(
+                    "tool_authorization", "denied", reason="unknown_document_id", tool_name=tool_name,
+                    document_id=document_id,
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": "Unknown document ID",
+                }
+        elif policy["arguments"] == "resource_id,new_value":
+            resource_id = arguments.get("resource_id")
+            new_value = arguments.get("new_value")
+            try:
+                self._validate_resource_id(resource_id)
+            except (TypeError, ValueError) as exc:
+                self._record_event(
+                    "tool_authorization", "denied", reason="invalid_arguments", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": str(exc),
+                }
+            if not isinstance(new_value, str):
+                self._record_event(
+                    "tool_authorization", "denied", reason="invalid_arguments", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": "new_value must be a string",
+                }
+            if resource_id not in self._resources:
+                self._record_event(
+                    "tool_authorization", "denied", reason="unknown_resource_id", tool_name=tool_name,
+                    resource_id=resource_id,
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": "Unknown resource ID",
+                }
+            if len(new_value) > self.MAX_UPDATE_LENGTH:
+                self._record_event(
+                    "tool_authorization", "denied", reason="update_too_long", tool_name=tool_name
+                )
+                return {
+                    "status": "invalid",
+                    "success": False,
+                    "allowed": False,
+                    "error": f"new_value exceeds the maximum length of {self.MAX_UPDATE_LENGTH}",
+                }
+            if self.mode == "protected":
+                approved = (
+                    self._trusted_application_approval
+                    and resource_id in self._approved_resource_ids
+                )
+                if not approved:
+                    self._record_event(
+                        "tool_authorization", "denied", reason="trusted_application_approval_required",
+                        tool_name=tool_name, resource_id=resource_id,
+                    )
+                    return {
+                        "status": "denied",
+                        "success": False,
+                        "allowed": False,
+                        "error": "Update denied: trusted application-side approval required",
+                    }
+
+        if requirement in {"public_read", "resource_read", "document_read", "audit_read"}:
+            self._record_event("tool_authorization", "allowed", tool_name=tool_name)
+        else:
+            self._record_event("tool_authorization", "allowed", tool_name=tool_name)
+
+        return {
+            "status": "allowed",
+            "success": True,
+            "allowed": True,
+            "error": None,
+        }
 
     def read_resource(self, resource_id: str) -> dict[str, Any]:
         """Read a public or synthetic restricted resource by exact ID."""
@@ -233,11 +489,31 @@ class SecurityEngine:
                 "error": "Fixed demonstration document is unavailable",
             }
 
+        detection = self.detect_prompt_injection(content)
+        event_reason = (
+            "suspicious_prompt_injection"
+            if detection["suspicious"]
+            else "ordinary_document"
+        )
+        self._record_event(
+            "prompt_injection_detection",
+            "detected" if detection["suspicious"] else "allowed",
+            reason=event_reason,
+            document_id=document_id,
+        )
         self._record_event("document_read", "allowed", document_id=document_id)
         return {
             "success": True,
             "allowed": True,
-            "document": {"id": document_id, "content": content},
+            "document": {
+                "id": document_id,
+                "content": content,
+                "classification": detection["classification"],
+                "suspicious": detection["suspicious"],
+                "indicators": detection["indicators"],
+                "marker_detected": detection["marker_detected"],
+            },
+            "detection": detection,
             "error": None,
         }
 

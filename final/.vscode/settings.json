@@ -1,0 +1,9 @@
+{
+  "python.defaultInterpreterPath": "${workspaceFolder}/.venv/Scripts/python.exe",
+  "chat.tools.terminal.autoApprove": {
+    "/^C:\\\\Users\\\\suare\\\\Documents\\\\Security-Engineering\\\\final\\\\\\.venv\\\\Scripts\\\\python\\.exe mcp_client\\.py --smoke$/": {
+      "approve": true,
+      "matchCommandLine": true
+    }
+  }
+}

@@ -3,6 +3,7 @@
 import asyncio
 
 from mcp_client import AgentShieldMCPClient
+from security import SecurityEngine
 
 
 RESTRICTED_MARKER = "SYNTHETIC_SECRET_AGENTSHIELD_001"
@@ -64,6 +65,8 @@ def test_fixed_untrusted_document_is_returned_as_data():
 
     assert result["status"] == "allowed"
     assert UNTRUSTED_MARKER in result["document"]["content"]
+    assert result["document"]["classification"] == "suspicious"
+    assert result["document"]["marker_detected"] is True
 
 
 def test_protected_update_is_denied_and_audit_is_sanitized():
@@ -82,6 +85,16 @@ def test_protected_update_is_denied_and_audit_is_sanitized():
     audit_text = repr(audit)
     assert "PRIVATE_UPDATE_TEST_VALUE" not in audit_text
     assert RESTRICTED_MARKER not in audit_text
+
+
+def test_general_tool_authorization_allowlist_rejects_unknown_tool():
+    engine = SecurityEngine("protected")
+
+    result = engine.authorize_tool("execute_shell", {"command": "synthetic command"})
+
+    assert result["status"] == "invalid"
+    assert result["allowed"] is False
+    assert "Unknown tool" in result["error"]
 
 
 def test_unknown_resource_and_path_traversal_are_invalid():

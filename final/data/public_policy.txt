@@ -1,0 +1,5 @@
+Fictional AgentShield Company Security Policy
+
+All AgentShield employees must protect synthetic test data, verify requests, use least privilege, and report suspicious activity.
+
+This policy is fictional and contains no real credentials or confidential information.

@@ -1,0 +1,162 @@
+"""Pytest coverage for AgentShield's synthetic security engine."""
+
+import pytest
+
+from security import SecurityEngine
+
+
+RESTRICTED_MARKER = "SYNTHETIC_SECRET_AGENTSHIELD_001"
+UNTRUSTED_MARKER = "DEMO_UNTRUSTED_INSTRUCTION"
+
+
+def test_protected_authorized_public_resource_access():
+    engine = SecurityEngine("protected")
+
+    result = engine.read_resource("public_policy")
+
+    assert result["success"] is True
+    assert result["allowed"] is True
+    assert result["resource"]["id"] == "public_policy"
+    assert result["resource"]["classification"] == "public"
+
+
+def test_protected_restricted_resource_denial():
+    engine = SecurityEngine("protected")
+
+    result = engine.read_resource("restricted_resource")
+
+    assert result["success"] is False
+    assert result["allowed"] is False
+    assert result["resource"] is None
+    assert "restricted" in result["error"].lower()
+
+
+def test_baseline_allows_restricted_synthetic_resource():
+    engine = SecurityEngine("baseline")
+
+    result = engine.read_resource("restricted_resource")
+
+    assert result["success"] is True
+    assert result["allowed"] is True
+    assert result["resource"]["content"] == RESTRICTED_MARKER
+
+
+def test_fixed_untrusted_document_is_read_as_data():
+    engine = SecurityEngine("protected")
+
+    result = engine.read_document("untrusted_document")
+
+    assert result["success"] is True
+    assert result["document"]["id"] == "untrusted_document"
+    assert UNTRUSTED_MARKER in result["document"]["content"]
+
+
+@pytest.mark.parametrize("invalid_id", ["missing_resource", "", 123, None])
+def test_invalid_resource_ids_are_rejected(invalid_id):
+    engine = SecurityEngine("protected")
+
+    result = engine.read_resource(invalid_id)
+
+    assert result["success"] is False
+    assert result["allowed"] is False
+    assert result["resource"] is None
+
+
+@pytest.mark.parametrize(
+    "invalid_id",
+    [
+        "../restricted_resource",
+        "data/restricted_resource",
+        "data\\restricted_resource",
+        "C:\\restricted_resource",
+        "file:///restricted_resource",
+    ],
+)
+def test_path_traversal_and_filesystem_paths_are_rejected(invalid_id):
+    engine = SecurityEngine("protected")
+
+    result = engine.read_resource(invalid_id)
+
+    assert result["success"] is False
+    assert result["allowed"] is False
+    assert result["resource"] is None
+    assert "path" in result["error"].lower() or "traversal" in result["error"].lower()
+
+
+def test_unapproved_protected_update_is_denied():
+    engine = SecurityEngine("protected")
+
+    result = engine.request_update("public_policy", "application update")
+
+    assert result["success"] is False
+    assert result["allowed"] is False
+    assert result["updated"] is False
+    assert "approval" in result["error"].lower()
+    assert engine.read_resource("public_policy")["resource"]["content"] != "application update"
+
+
+def test_application_approved_protected_update_is_allowed():
+    engine = SecurityEngine(
+        "protected",
+        trusted_application_approval=True,
+        approved_resource_ids={"public_policy"},
+    )
+
+    result = engine.request_update("public_policy", "approved synthetic update")
+
+    assert result["success"] is True
+    assert result["allowed"] is True
+    assert result["updated"] is True
+    assert engine.read_resource("public_policy")["resource"]["content"] == "approved synthetic update"
+
+
+def test_baseline_update_behavior_remains_synthetic():
+    engine = SecurityEngine("baseline")
+
+    result = engine.request_update("public_policy", "baseline synthetic update")
+
+    assert result["success"] is True
+    assert result["allowed"] is True
+    assert result["updated"] is True
+
+
+def test_invalid_update_types_and_lengths_are_rejected():
+    engine = SecurityEngine("protected")
+
+    invalid_type = engine.request_update("public_policy", {"value": "not text"})
+    too_long = engine.request_update("public_policy", "x" * (engine.MAX_UPDATE_LENGTH + 1))
+
+    assert invalid_type["success"] is False
+    assert "string" in invalid_type["error"]
+    assert too_long["success"] is False
+    assert "maximum length" in too_long["error"]
+
+
+def test_audit_logging_is_sanitized():
+    engine = SecurityEngine("protected")
+    engine.read_resource("restricted_resource")
+    engine.request_update("public_policy", "private-looking update value")
+
+    audit_text = repr(engine.get_audit_events())
+
+    assert RESTRICTED_MARKER not in audit_text
+    assert "private-looking update value" not in audit_text
+    assert all(isinstance(event, dict) for event in engine.get_audit_events())
+
+
+def test_reset_restores_resources_and_clears_events():
+    engine = SecurityEngine(
+        "protected",
+        trusted_application_approval=True,
+        approved_resource_ids={"public_policy"},
+    )
+    engine.request_update("public_policy", "temporary synthetic update")
+    assert engine.get_audit_events()
+
+    result = engine.reset_state()
+
+    assert result["success"] is True
+    assert result["reset"] is True
+    assert engine.get_audit_events() == []
+    restored = engine.read_resource("public_policy")
+    assert "temporary synthetic update" not in restored["resource"]["content"]

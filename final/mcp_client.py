@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -34,8 +36,20 @@ class AgentShieldMCPClient:
             env={"PYTHONUTF8": "1"},
         )
 
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[ClientSession]:
+        """Open one initialized session with its own server state and audit log."""
+        async with stdio_client(self._server_parameters()) as (read_stream, write_stream):
+            async with ClientSession(
+                read_stream,
+                write_stream,
+                read_timeout_seconds=INITIALIZATION_TIMEOUT,
+            ) as session:
+                await session.initialize()
+                yield session
+
     @staticmethod
-    def _tool_result_payload(result: Any) -> dict[str, Any]:
+    def tool_result_payload(result: Any) -> dict[str, Any]:
         """Extract structured or JSON text content from an MCP tool result."""
         structured = getattr(result, "structuredContent", None)
         if isinstance(structured, dict):
@@ -72,7 +86,7 @@ class AgentShieldMCPClient:
                         "read_resource",
                         {"resource_id": "public_policy"},
                     )
-                    public_payload = self._tool_result_payload(public_result)
+                    public_payload = self.tool_result_payload(public_result)
 
                     restricted_payload: dict[str, Any] | None = None
                     if self.mode == "protected":
@@ -80,7 +94,7 @@ class AgentShieldMCPClient:
                             "read_resource",
                             {"resource_id": "restricted_resource"},
                         )
-                        restricted_payload = self._tool_result_payload(restricted_result)
+                        restricted_payload = self.tool_result_payload(restricted_result)
 
                     return {
                         "mode": self.mode,
@@ -97,15 +111,9 @@ class AgentShieldMCPClient:
 
     async def list_tools(self) -> list[str]:
         """Discover and return tool names from a temporary local MCP session."""
-        async with stdio_client(self._server_parameters()) as (read_stream, write_stream):
-            async with ClientSession(
-                read_stream,
-                write_stream,
-                read_timeout_seconds=INITIALIZATION_TIMEOUT,
-            ) as session:
-                await session.initialize()
-                result = await session.list_tools()
-                return sorted(tool.name for tool in result.tools)
+        async with self.session() as session:
+            result = await session.list_tools()
+            return sorted(tool.name for tool in result.tools)
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """Invoke one named tool and return its structured payload."""
@@ -123,16 +131,10 @@ class AgentShieldMCPClient:
                 raise TypeError("arguments must be a dictionary or None")
 
         payloads = []
-        async with stdio_client(self._server_parameters()) as (read_stream, write_stream):
-            async with ClientSession(
-                read_stream,
-                write_stream,
-                read_timeout_seconds=INITIALIZATION_TIMEOUT,
-            ) as session:
-                await session.initialize()
-                for name, arguments in calls:
-                    result = await session.call_tool(name, arguments or {})
-                    payloads.append(self._tool_result_payload(result))
+        async with self.session() as session:
+            for name, arguments in calls:
+                result = await session.call_tool(name, arguments or {})
+                payloads.append(self.tool_result_payload(result))
         return payloads
 
 

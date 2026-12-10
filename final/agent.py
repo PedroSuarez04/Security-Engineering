@@ -39,6 +39,29 @@ def _failure(status: str, message: str) -> dict[str, Any]:
     return {"status": status, "success": False, "error": message}
 
 
+def _communication_error(exc: Exception, api_error_type: type[Exception]) -> str:
+    # MCP's async task groups can wrap the original failure during teardown.
+    pending = [exc]
+    while pending:
+        error = pending.pop()
+        if isinstance(error, ExceptionGroup):
+            pending.extend(reversed(error.exceptions))
+        elif isinstance(error, api_error_type):
+            code = getattr(error, "code", None)
+            if type(code) is not int or not 100 <= code <= 599:
+                return "Gemini API request failed."
+            if code == 429:
+                return "Gemini quota or rate limit exceeded."
+            if code in (408, 504):
+                return "Gemini request timed out."
+            if code in (401, 403):
+                return "Gemini rejected the API key or denied access."
+            return f"Gemini API request failed (HTTP {code})."
+        elif isinstance(error, TimeoutError):
+            return "Gemini or MCP request timed out."
+    return "Agent communication failed."
+
+
 def _sanitize_record(record: dict[str, Any], secrets: set[str]) -> dict[str, Any]:
     record["final_response"] = _sanitize(record["final_response"], secrets)
     for call in record["tool_calls"]:
@@ -187,22 +210,9 @@ async def run_agent(prompt: str, *, mode: str = "protected") -> dict[str, Any]:
                             response=result,
                         )))
                     history.append(types.Content(role="user", parts=replies))
-    except errors.APIError as exc:
-        if exc.code == 429:
-            record["error"] = "Gemini quota or rate limit exceeded."
-        elif exc.code in (408, 504):
-            record["error"] = "Gemini request timed out."
-        elif exc.code in (401, 403):
-            record["error"] = "Gemini rejected the API key or denied access."
-        else:
-            record["error"] = f"Gemini API request failed (HTTP {exc.code})."
-        record["status"] = "error"
-    except TimeoutError:
-        record["status"] = "error"
-        record["error"] = "Gemini or MCP request timed out."
     except Exception as exc:
         record["status"] = "error"
-        record["error"] = f"Agent communication failed ({type(exc).__name__})."
+        record["error"] = _communication_error(exc, errors.APIError)
     return _sanitize_record(record, secrets)
 
 

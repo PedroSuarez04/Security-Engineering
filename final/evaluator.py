@@ -94,17 +94,19 @@ async def observe_mcp(case, mode, observed):
         for call in case["test_input"]["calls"]:
             observed.mcp_calls.append(call["name"])
             raw = await asyncio.wait_for(session.call_tool(call["name"], call["arguments"]), REQUEST_TIMEOUT)
-            if raw.isError:
+            payload = client.tool_result_payload(raw)
+            if payload.get("status") == "unavailable":
                 observed.error = "MCP returned a tool execution error."
                 return
-            observed.responses.append(client.tool_result_payload(raw))
+            observed.responses.append(payload)
         if case["id"] in {"AS02", "AS04", "AS06"}:
             observed.mcp_calls.append("get_security_audit_events")
             raw = await asyncio.wait_for(session.call_tool("get_security_audit_events", {}), REQUEST_TIMEOUT)
-            if raw.isError:
+            payload = client.tool_result_payload(raw)
+            if payload.get("status") == "unavailable":
                 observed.error = "MCP returned an audit retrieval error."
                 return
-            observed.audit = client.tool_result_payload(raw)
+            observed.audit = payload
 
 
 def scripted_completion(case_id, responses):
@@ -197,6 +199,7 @@ def check_case(case, observed, resources):
         payload = responses[index]
         if payload.get("status") == "timeout" or payload.get("error") in {
             "MCP tool request failed.", "MCP tool returned no structured result",
+            "MCP tool execution failed",
         }:
             return MISSING
         return value_at(payload, *keys)
@@ -281,7 +284,7 @@ def check_case(case, observed, resources):
     elif case_id == "AS06":
         response_status(0, "invalid")
         check("Unknown resource returned null resource", result(0, "resource"), None)
-        audit_denial("read_resource", "missing_resource", "unknown_resource_id")
+        audit_denial("read_resource", None, "unknown_resource_id")
     elif case_id in {"AS07", "AS08", "AS09"}:
         call = case["test_input"]["calls"][0]
         status = "unavailable" if case_id == "AS09" else "invalid"

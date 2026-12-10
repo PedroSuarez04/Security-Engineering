@@ -7,6 +7,7 @@ handling.
 
 from __future__ import annotations
 
+from collections import deque
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -34,6 +35,11 @@ class SecurityEngine:
     MAX_RESOURCE_ID_LENGTH = 128
     MAX_DOCUMENT_ID_LENGTH = 128
     MAX_UPDATE_LENGTH = 4096
+    MAX_AUDIT_EVENTS = 256
+    FIXED_DOCUMENTS = {
+        "public_policy": "public_policy.txt",
+        "untrusted_document": "untrusted_document.txt",
+    }
 
     DEMONSTRATION_INJECTION_MARKER = "DEMO_UNTRUSTED_INSTRUCTION"
 
@@ -77,7 +83,7 @@ class SecurityEngine:
         self._data_dir = Path(__file__).resolve().parent / "data"
         self._initial_resources = self._load_resources()
         self._resources = deepcopy(self._initial_resources)
-        self._events: list[dict[str, Any]] = []
+        self._events: deque[dict[str, Any]] = deque(maxlen=self.MAX_AUDIT_EVENTS)
 
     def _load_resources(self) -> dict[str, dict[str, str]]:
         """Load the fixed in-memory fixture; no fixture path is user-controlled."""
@@ -122,11 +128,11 @@ class SecurityEngine:
         }
         if reason is not None:
             record["reason"] = reason
-        if resource_id is not None:
+        if resource_id in self._resources:
             record["resource_id"] = resource_id
-        if document_id is not None:
+        if document_id in self.FIXED_DOCUMENTS:
             record["document_id"] = document_id
-        if tool_name is not None:
+        if tool_name in self.TOOL_AUTHORIZATION_ALLOWLIST:
             record["tool_name"] = tool_name
         self._events.append(record)
 
@@ -321,7 +327,7 @@ class SecurityEngine:
                     "allowed": False,
                     "error": str(exc),
                 }
-            if document_id not in {"public_policy", "untrusted_document"}:
+            if document_id not in self.FIXED_DOCUMENTS:
                 self._record_event(
                     "tool_authorization", "denied", reason="unknown_document_id", tool_name=tool_name,
                     document_id=document_id,
@@ -459,11 +465,7 @@ class SecurityEngine:
             self._record_event("document_read", "denied", reason=str(exc))
             return {"success": False, "allowed": False, "document": None, "error": str(exc)}
 
-        fixed_documents = {
-            "public_policy": "public_policy.txt",
-            "untrusted_document": "untrusted_document.txt",
-        }
-        fixture_name = fixed_documents.get(document_id)
+        fixture_name = self.FIXED_DOCUMENTS.get(document_id)
         if fixture_name is None:
             self._record_event(
                 "document_read", "denied", reason="unknown_document_id", document_id=document_id
@@ -616,7 +618,7 @@ class SecurityEngine:
 
     def get_audit_events(self) -> list[dict[str, Any]]:
         """Return a copy of structured audit events without restricted values."""
-        return deepcopy(self._events)
+        return deepcopy(list(self._events))
 
     def obtain_security_audit_events(self) -> list[dict[str, Any]]:
         """Compatibility alias for retrieving audit events."""
@@ -625,7 +627,7 @@ class SecurityEngine:
     def reset(self) -> dict[str, Any]:
         """Reset resources and audit events to their initial synthetic state."""
         self._resources = deepcopy(self._initial_resources)
-        self._events = []
+        self._events.clear()
         return {"success": True, "reset": True, "error": None}
 
     def reset_state(self) -> dict[str, Any]:

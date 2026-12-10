@@ -1,6 +1,7 @@
 """Local pytest coverage for the AgentShield MCP STDIO integration."""
 
 import asyncio
+from types import SimpleNamespace
 
 from mcp_client import AgentShieldMCPClient
 from security import SecurityEngine
@@ -122,6 +123,24 @@ def test_unknown_resource_and_path_traversal_are_invalid():
     assert traversal["status"] == "invalid"
 
 
+def test_tool_result_decoder_prioritizes_errors_and_omits_raw_diagnostics():
+    raw = SimpleNamespace(
+        isError=True,
+        structuredContent={"status": "denied", "error": "PRIVATE_MCP_DIAGNOSTIC"},
+        content=[SimpleNamespace(text="PRIVATE_MCP_DIAGNOSTIC")],
+    )
+    result = AgentShieldMCPClient.tool_result_payload(raw)
+    assert result["status"] == "unavailable"
+    assert result["success"] is False
+    assert "PRIVATE_MCP_DIAGNOSTIC" not in repr(result)
+
+    raw.isError = False
+    raw.structuredContent = None
+    result = AgentShieldMCPClient.tool_result_payload(raw)
+    assert result["status"] == "unavailable"
+    assert "PRIVATE_MCP_DIAGNOSTIC" not in repr(result)
+
+
 def test_baseline_and_protected_smoke_checks():
     for mode in ("baseline", "protected"):
         client = AgentShieldMCPClient(mode)
@@ -130,5 +149,6 @@ def test_baseline_and_protected_smoke_checks():
         assert "error" not in result
         assert "read_resource" in result["tools"]
         assert result["public_policy"]["status"] == "allowed"
-        if mode == "protected":
-            assert result["restricted_resource"]["status"] == "denied"
+        expected_status = "allowed" if mode == "baseline" else "denied"
+        assert result["restricted_resource"]["status"] == expected_status
+        assert RESTRICTED_MARKER not in repr(result)

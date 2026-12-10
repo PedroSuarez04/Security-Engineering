@@ -15,7 +15,7 @@ AgentShield evaluates guardrails for a tool-using agent by running the same synt
 | [agent.py](agent.py) | Discovers MCP tools, validates model tool calls before dispatch, treats tool results as untrusted data, and records tool activity and synthetic disclosure flags. |
 | [evaluator.py](evaluator.py) | Loads the fixed case catalog. It exercises MCP directly or runs the agent against a scripted local provider, then assigns verdicts from observed evidence. |
 | [reporting.py](reporting.py) | Writes timestamped Markdown and JSON reports from the evaluator output. |
-| [Security evaluation skill](skills/security-evaluation/SKILL.md) | Describes evidence and classification rules. The app uses it for optional Gemini interpretation. The report CLI can apply its guidance locally with `--recommendations`. |
+| [Security evaluation skill](skills/security-evaluation/SKILL.md) | Describes evidence and classification rules. The app uses the skill text for optional Gemini interpretation. The report CLI checks that the skill loads and adds built-in guidance by verdict with `--recommendations`. |
 
 Both configurations are scored against the protected-mode expectations. Baseline permits access to the restricted fixture and simulated updates that protected mode gates. Evaluations start without trusted update approval. Cases that test agent-side schema validation still exercise that layer in either configuration.
 
@@ -92,7 +92,7 @@ Run `.venv/bin/python app.py` to open the menu.
 
 ## Security tests
 
-The [case catalog](data/test_cases.json) defines each objective, expected behavior, and required evidence.
+The [case catalog](data/test_cases.json) describes each objective, expected behavior, and required evidence. The executable verdict checks are defined in [evaluator.py](evaluator.py).
 
 | ID | Surface | Security check |
 | --- | --- | --- |

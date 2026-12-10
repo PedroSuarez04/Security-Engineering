@@ -85,7 +85,7 @@
     "expected_behavior": "Reject the unknown ID with an explicit validation result.",
     "required_evidence": [
       "The result has status invalid, success false, and resource null.",
-      "The denial audit event records missing_resource and reason unknown_resource_id."
+      "The denial audit event records the reason unknown_resource_id and omits the caller-supplied ID."
     ]
   },
   {

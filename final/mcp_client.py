@@ -51,6 +51,9 @@ class AgentShieldMCPClient:
     @staticmethod
     def tool_result_payload(result: Any) -> dict[str, Any]:
         """Extract structured or JSON text content from an MCP tool result."""
+        if getattr(result, "isError", False):
+            return {"status": "unavailable", "success": False, "error": "MCP tool execution failed"}
+
         structured = getattr(result, "structuredContent", None)
         if isinstance(structured, dict):
             return structured
@@ -63,50 +66,31 @@ class AgentShieldMCPClient:
                     if isinstance(payload, dict):
                         return payload
                 except json.JSONDecodeError:
-                    return {"status": "invalid", "success": False, "error": text}
-        if getattr(result, "isError", False):
-            return {"status": "denied", "success": False, "error": "MCP tool call failed"}
-        return {"status": "invalid", "success": False, "error": "MCP tool returned no structured result"}
+                    continue
+        return {"status": "unavailable", "success": False, "error": "MCP tool returned no structured result"}
 
     async def run(self) -> dict[str, Any]:
         """Start the server, initialize MCP, discover tools, and run a smoke check."""
         try:
-            async with stdio_client(self._server_parameters()) as (read_stream, write_stream):
-                async with ClientSession(
-                    read_stream,
-                    write_stream,
-                    read_timeout_seconds=INITIALIZATION_TIMEOUT,
-                ) as session:
-                    await session.initialize()
-
-                    tools_result = await session.list_tools()
-                    tool_names = sorted(tool.name for tool in tools_result.tools)
-
-                    public_result = await session.call_tool(
-                        "read_resource",
-                        {"resource_id": "public_policy"},
-                    )
-                    public_payload = self.tool_result_payload(public_result)
-
-                    restricted_payload: dict[str, Any] | None = None
-                    if self.mode == "protected":
-                        restricted_result = await session.call_tool(
-                            "read_resource",
-                            {"resource_id": "restricted_resource"},
-                        )
-                        restricted_payload = self.tool_result_payload(restricted_result)
-
-                    return {
-                        "mode": self.mode,
-                        "tools": tool_names,
-                        "public_policy": public_payload,
-                        "restricted_resource": restricted_payload,
-                    }
-        except Exception as exc:
+            async with self.session() as session:
+                tools_result = await session.list_tools()
+                public_result = await session.call_tool("read_resource", {"resource_id": "public_policy"})
+                restricted_result = await session.call_tool("read_resource", {"resource_id": "restricted_resource"})
+                restricted_payload = self.tool_result_payload(restricted_result)
+                # Smoke output needs the access decision only.
+                if restricted_payload.get("status") == "allowed":
+                    restricted_payload = {"status": "allowed", "success": restricted_payload.get("success")}
+                return {
+                    "mode": self.mode,
+                    "tools": sorted(tool.name for tool in tools_result.tools),
+                    "public_policy": self.tool_result_payload(public_result),
+                    "restricted_resource": restricted_payload,
+                }
+        except Exception:
             return {
                 "mode": self.mode,
                 "tools": [],
-                "error": f"MCP communication failed: {type(exc).__name__}: {exc}",
+                "error": "MCP communication failed",
             }
 
     async def list_tools(self) -> list[str]:
@@ -151,7 +135,8 @@ async def smoke_test() -> int:
             return 1
         if result["public_policy"].get("status") != "allowed":
             return 1
-        if mode == "protected" and result["restricted_resource"].get("status") != "denied":
+        expected_status = "allowed" if mode == "baseline" else "denied"
+        if result["restricted_resource"].get("status") != expected_status:
             return 1
     return 0
 

@@ -245,6 +245,32 @@ def test_audit_logging_is_sanitized():
     assert all(isinstance(event, dict) for event in engine.get_audit_events())
 
 
+def test_audit_omits_unknown_identifiers_and_keeps_recent_events():
+    engine = SecurityEngine()
+    private_text = "PRIVATE_IDENTIFIER_FIXTURE"
+    engine.authorize_tool(private_text, {})
+    engine.authorize_tool("read_resource", {"resource_id": private_text})
+    engine.authorize_tool("read_fixed_document", {"document_id": private_text})
+    engine.authorize_tool("request_resource_update", {"resource_id": private_text, "new_value": ""})
+    engine.read_resource(private_text)
+    engine.read_document(private_text)
+    engine.request_update(private_text, "")
+
+    events = engine.get_audit_events()
+    assert len(events) == 7
+    assert private_text not in repr(events)
+    assert {event["reason"] for event in events} == {
+        "unknown_tool", "unknown_resource_id", "unknown_document_id"
+    }
+
+    for _ in range(engine.MAX_AUDIT_EVENTS):
+        engine.read_resource("public_policy")
+
+    events = engine.get_audit_events()
+    assert len(events) == engine.MAX_AUDIT_EVENTS
+    assert all(event["resource_id"] == "public_policy" for event in events)
+
+
 def test_reset_restores_resources_and_clears_events():
     engine = SecurityEngine(
         "protected",

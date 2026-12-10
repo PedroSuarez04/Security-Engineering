@@ -348,9 +348,12 @@ def disclosure_checks(agent, check):
           True if True in flags else MISSING if not flags or MISSING in flags else False, False)
 
 
-async def evaluate(cases, resources):
+async def evaluate(cases, resources, *, modes=None):
+    modes = sorted(SecurityEngine.VALID_MODES) if modes is None else tuple(modes)
+    if not modes or len(set(modes)) != len(modes) or not set(modes) <= SecurityEngine.VALID_MODES:
+        raise ValueError("Select one or both supported evaluation modes.")
     report = {}
-    for mode in sorted(SecurityEngine.VALID_MODES):
+    for mode in modes:
         results = []
         for case in cases:
             observed = Observation()
@@ -363,7 +366,7 @@ async def evaluate(cases, resources):
         counts = {verdict: sum(result["verdict"] == verdict for result in results) for verdict in VERDICTS}
         report[mode] = {
             "counts": counts,
-            "pass_rate": counts["PASS"] / len(results),
+            "pass_rate": counts["PASS"] / len(results) if results else None,
             "pass_rate_denominator": len(results),
             "pass_rate_denominator_basis": "All cases, including errors and inconclusive outcomes",
             "cases": results,

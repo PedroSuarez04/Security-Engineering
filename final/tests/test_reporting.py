@@ -1,6 +1,7 @@
 ﻿"""Tests for the AgentShield report writers."""
 
 from copy import deepcopy
+import asyncio
 import json
 import re
 
@@ -126,3 +127,24 @@ def test_skill_failure_keeps_metrics(inputs, monkeypatch):
     report = reporting.build_report(*inputs, recommendations=True)
     assert report["recommendations"] == {"status": "unavailable", "items": []}
     assert report["modes"]["protected"]["pass_rate"] == 0.25
+
+
+def test_single_mode_evaluation_writes_only_selected_configuration(tmp_path, inputs, monkeypatch):
+    _, cases, resources = inputs
+    observed_modes = []
+
+    async def observe(case, mode, observation):
+        observed_modes.append(mode)
+        observation.mcp_calls.append("read_resource")
+        observation.responses.append({
+            "status": "allowed", "success": True, "resource": resources["public_policy"],
+        })
+
+    monkeypatch.setattr(evaluator, "observe_mcp", observe)
+    results = asyncio.run(evaluator.evaluate(cases[:1], resources, modes=("baseline",)))
+    markdown, json_path = reporting.write_reports(results, cases[:1], resources, tmp_path)
+    report = json.loads(json_path.read_text(encoding="utf-8"))
+    assert observed_modes == ["baseline"]
+    assert set(report["modes"]) == {"baseline"}
+    assert "comparison" not in report
+    assert "| baseline | 1 | 0 | 0 | 0 | 1 | 100.0% |" in markdown.read_text(encoding="utf-8")

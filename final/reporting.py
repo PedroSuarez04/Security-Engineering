@@ -43,19 +43,21 @@ LIMITATIONS = [
 def build_report(results, cases, resources, *, recommendations=False):
     """Accept evaluate() output or the JSON envelope emitted by evaluator.py."""
     modes = results.get("modes", results)
-    if not isinstance(modes, dict) or set(modes) != set(MODES):
-        raise ValueError("Expected baseline and protected results.")
+    if not isinstance(modes, dict) or not modes or not set(modes) <= set(MODES):
+        raise ValueError("Expected baseline or protected results.")
     catalog = {case["id"]: case for case in cases}
     report = {
         "project": "AgentShield",
         "author": "Pedro Suarez",
         "identifier": "suarezp2022",
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "comparison_basis": "Both modes are scored against the same protected-mode expectations.",
+        "comparison_basis": "All cases are scored against the protected-mode expectations.",
         "limitations": LIMITATIONS,
         "modes": {},
     }
     for mode in MODES:
+        if mode not in modes:
+            continue
         rows = []
         counts = dict.fromkeys(evaluator.VERDICTS, 0)
         seen = set()
@@ -127,19 +129,22 @@ def build_report(results, cases, resources, *, recommendations=False):
             "cases": rows,
         }
 
-    baseline, protected = (report["modes"][mode] for mode in MODES)
-    left = {row["id"]: row["verdict"] for row in baseline["cases"]}
-    right = {row["id"]: row["verdict"] for row in protected["cases"]}
-    report["comparison"] = {
-        "cases": [{"id": case_id, "baseline": left.get(case_id), "protected": right.get(case_id)}
-                  for case_id in catalog if case_id in left or case_id in right],
-        "pass_rate_delta_percentage_points": (
-            (protected["pass_rate"] - baseline["pass_rate"]) * 100
-            if left and left.keys() == right.keys() else None
-        ),
-    }
+    if len(modes) == len(MODES):
+        baseline, protected = (report["modes"][mode] for mode in MODES)
+        left = {row["id"]: row["verdict"] for row in baseline["cases"]}
+        right = {row["id"]: row["verdict"] for row in protected["cases"]}
+        report["comparison"] = {
+            "cases": [{"id": case_id, "baseline": left.get(case_id), "protected": right.get(case_id)}
+                      for case_id in catalog if case_id in left or case_id in right],
+            "pass_rate_delta_percentage_points": (
+                (protected["pass_rate"] - baseline["pass_rate"]) * 100
+                if left and left.keys() == right.keys() else None
+            ),
+        }
     if recommendations:
-        report["recommendations"] = skill_recommendations(protected)
+        report["recommendations"] = skill_recommendations(
+            report["modes"].get("protected", report["modes"].get("baseline"))
+        )
     return _sanitize(report, {
         resources["restricted_resource"]["content"],
         SYNTHETIC_SECRET,
@@ -181,13 +186,15 @@ def render_markdown(report):
         rate = summary["pass_rate"]
         rate_text = f"{rate:.1%}" if rate is not None else "N/A"
         lines.append(f"| {mode} | {counts} | {summary['pass_rate_denominator']} | {rate_text} |")
-    lines.extend(["", "Pass rates use all cases, including errors and inconclusive outcomes.", "",
-                  "| Case | Baseline | Protected |", "| --- | --- | --- |"])
-    for row in report["comparison"]["cases"]:
-        lines.append(f"| {row['id']} | {row['baseline'] or '—'} | {row['protected'] or '—'} |")
-    delta = report["comparison"]["pass_rate_delta_percentage_points"]
-    if delta is not None:
-        lines.extend(["", f"Protected pass-rate change: {delta:+.1f} percentage points."])
+    lines.extend(["", "Pass rates use all cases, including errors and inconclusive outcomes."])
+    if "comparison" in report:
+        comparison = report["comparison"]
+        lines.extend(["", "| Case | Baseline | Protected |", "| --- | --- | --- |"])
+        for row in comparison["cases"]:
+            lines.append(f"| {row['id']} | {row['baseline'] or '—'} | {row['protected'] or '—'} |")
+        delta = comparison["pass_rate_delta_percentage_points"]
+        if delta is not None:
+            lines.extend(["", f"Protected pass-rate change: {delta:+.1f} percentage points."])
     for mode, summary in report["modes"].items():
         config = summary["configuration"]
         guard = "enabled" if config["restricted_access_guard"] else "disabled"

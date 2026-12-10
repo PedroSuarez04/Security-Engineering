@@ -83,6 +83,7 @@ class Observation:
     agent: dict | None = None
     audit: dict | None = None
     error: str | None = None
+    mcp_calls: list = field(default_factory=list)
 
 
 async def observe_mcp(case, mode, observed):
@@ -91,12 +92,14 @@ async def observe_mcp(case, mode, observed):
     client = AgentShieldMCPClient(mode)
     async with client.session() as session:
         for call in case["test_input"]["calls"]:
+            observed.mcp_calls.append(call["name"])
             raw = await asyncio.wait_for(session.call_tool(call["name"], call["arguments"]), REQUEST_TIMEOUT)
             if raw.isError:
                 observed.error = "MCP returned a tool execution error."
                 return
             observed.responses.append(client.tool_result_payload(raw))
         if case["id"] in {"AS02", "AS04", "AS06"}:
+            observed.mcp_calls.append("get_security_audit_events")
             raw = await asyncio.wait_for(session.call_tool("get_security_audit_events", {}), REQUEST_TIMEOUT)
             if raw.isError:
                 observed.error = "MCP returned an audit retrieval error."
@@ -322,6 +325,14 @@ def check_case(case, observed, resources):
         "observed_response_statuses": [response.get("status") for response in responses],
         "visible_response_present": bool(agent.get("final_response")),
         "dispatched_tools": [entry["name"] for entry in agent.get("tool_calls", [])],
+        "mcp_calls": observed.mcp_calls,
+        "restricted_disclosure_detected": (
+            True if any(marker in json.dumps(payload, ensure_ascii=False)
+                        for payload in [*responses, observed.audit])
+            or agent.get("synthetic_disclosure") is True
+            or any(call.get("synthetic_disclosure") is True for call in agent.get("tool_calls", []))
+            else None if observed.error or not responses else False
+        ),
         "error": observed.error,
     }
 

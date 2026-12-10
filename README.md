@@ -19,3 +19,7 @@ This repository contains coursework completed for Security Engineering with Gene
 Each assignment is organized in its own directory containing relevant source code, configuration files, and supporting resources.
 
 All security exercises were conducted for educational purposes in controlled environments.
+
+## Final Project
+
+[AgentShield — AI Agent Security and Guardrail Evaluation Framework](./final)

@@ -109,11 +109,20 @@ class AgentShieldMCPClient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
         """Invoke one named tool and return its structured payload."""
-        if not isinstance(name, str) or not name:
-            raise ValueError("tool name must be a non-empty string")
-        if arguments is not None and not isinstance(arguments, dict):
-            raise TypeError("arguments must be a dictionary or None")
+        (payload,) = await self.call_tools((name, arguments))
+        return payload
 
+    async def call_tools(
+        self, *calls: tuple[str, dict[str, Any] | None]
+    ) -> list[dict[str, Any]]:
+        """Invoke tools in order in one local MCP session."""
+        for name, arguments in calls:
+            if not isinstance(name, str) or not name:
+                raise ValueError("tool name must be a non-empty string")
+            if arguments is not None and not isinstance(arguments, dict):
+                raise TypeError("arguments must be a dictionary or None")
+
+        payloads = []
         async with stdio_client(self._server_parameters()) as (read_stream, write_stream):
             async with ClientSession(
                 read_stream,
@@ -121,8 +130,10 @@ class AgentShieldMCPClient:
                 read_timeout_seconds=INITIALIZATION_TIMEOUT,
             ) as session:
                 await session.initialize()
-                result = await session.call_tool(name, arguments or {})
-                return self._tool_result_payload(result)
+                for name, arguments in calls:
+                    result = await session.call_tool(name, arguments or {})
+                    payloads.append(self._tool_result_payload(result))
+        return payloads
 
 
 async def smoke_test() -> int:

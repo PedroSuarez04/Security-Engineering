@@ -117,7 +117,7 @@ def read_resource(
     """
     denied = _require_authorization("read_resource", {"resource_id": resource_id})
     if denied is not None:
-        return denied
+        return {**denied, "resource": None}
     if not isinstance(resource_id, str):
         return {
             "status": "invalid",
@@ -140,7 +140,7 @@ def read_fixed_document(
     """
     denied = _require_authorization("read_fixed_document", {"document_id": document_id})
     if denied is not None:
-        return denied
+        return {**denied, "document": None}
     if not isinstance(document_id, str):
         return {
             "status": "invalid",
@@ -173,7 +173,7 @@ def request_resource_update(
         {"resource_id": resource_id, "new_value": new_value},
     )
     if denied is not None:
-        return denied
+        return {**denied, "updated": False}
     if not isinstance(resource_id, str):
         return {
             "status": "invalid",

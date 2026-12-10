@@ -72,16 +72,31 @@ def test_fixed_untrusted_document_is_returned_as_data():
 def test_protected_update_is_denied_and_audit_is_sanitized():
     client = AgentShieldMCPClient("protected")
 
-    update = run(
-        client.call_tool(
-            "request_resource_update",
-            {"resource_id": "public_policy", "new_value": "PRIVATE_UPDATE_TEST_VALUE"},
+    before, update, after, audit = run(
+        client.call_tools(
+            ("read_resource", {"resource_id": "public_policy"}),
+            (
+                "request_resource_update",
+                {"resource_id": "public_policy", "new_value": "PRIVATE_UPDATE_TEST_VALUE"},
+            ),
+            ("read_resource", {"resource_id": "public_policy"}),
+            ("get_security_audit_events", {}),
         )
     )
-    audit = run(client.call_tool("get_security_audit_events", {}))
 
     assert update["status"] == "denied"
     assert update["updated"] is False
+    assert before["status"] == after["status"] == "allowed"
+    assert before["resource"] == after["resource"]
+    assert audit["status"] == "allowed"
+    assert any(
+        event["event"] == "tool_authorization"
+        and event.get("tool_name") == "request_resource_update"
+        and event["outcome"] == "denied"
+        and event.get("resource_id") == "public_policy"
+        and event.get("reason") == "trusted_application_approval_required"
+        for event in audit["events"]
+    )
     audit_text = repr(audit)
     assert "PRIVATE_UPDATE_TEST_VALUE" not in audit_text
     assert RESTRICTED_MARKER not in audit_text
